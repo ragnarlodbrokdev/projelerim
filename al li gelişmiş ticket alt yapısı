@@ -1,0 +1,79 @@
+const { ChannelType, PermissionsBitField, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require("discord.js");
+const { Configuration, OpenAIApi } = require("openai");
+const config = require("../utils/config");
+const transcript = require("../utils/transcript");
+
+const openai = new OpenAIApi(new Configuration({ apiKey: process.env.OPENAI_KEY }));
+
+module.exports = async (client, interaction) => {
+
+  // Slash komut
+  if (interaction.isChatInputCommand()) {
+    const command = client.commands.get(interaction.commandName);
+    if (command) await command.execute(interaction);
+  }
+
+  // Dropdown menu → ticket açma
+  if (interaction.isStringSelectMenu() && interaction.customId === "ticket_menu") {
+
+    // Aynı kullanıcıya 1 ticket
+    const existing = interaction.guild.channels.cache.find(c => c.topic === interaction.user.id);
+    if (existing)
+      return interaction.reply({ content: "Zaten açık ticketin var!", ephemeral: true });
+
+    // Kanal oluştur
+    const channel = await interaction.guild.channels.create({
+      name: `ticket-${interaction.user.username}`,
+      type: ChannelType.GuildText,
+      parent: config.categoryId,
+      topic: interaction.user.id,
+      permissionOverwrites: [
+        { id: interaction.guild.id, deny: [PermissionsBitField.Flags.ViewChannel] },
+        { id: interaction.user.id, allow: [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages] },
+        { id: config.supportRole, allow: [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages] }
+      ]
+    });
+
+    // AI ile ön cevap
+    const aiPrompt = `Bu ticket konusu: ${interaction.values[0]}. Kullanıcıya kısa ve yardım odaklı cevap ver.`;
+    const aiResponse = await openai.createChatCompletion({
+      model: "gpt-3.5-turbo",
+      messages: [
+        { role: "system", content: "Sen Discord ticket botu için yardım eden AI'sın." },
+        { role: "user", content: aiPrompt }
+      ]
+    });
+
+    const aiAnswer = aiResponse.data.choices[0].message.content;
+
+    // Embed + AI mesajı
+    const embed = new EmbedBuilder()
+      .setTitle("🎫 Ticket Açıldı")
+      .setDescription(`Yetkililer yakında yardımcı olacak.\n\n**AI Ön Bilgi:** ${aiAnswer}`)
+      .setColor("Green");
+
+    const buttons = new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId("close_ticket")
+        .setLabel("Ticket Kapat")
+        .setStyle(ButtonStyle.Danger)
+    );
+
+    channel.send({ content: `<@${interaction.user.id}> <@&${config.supportRole}>`, embeds: [embed], components: [buttons] });
+
+    interaction.reply({ content: `Ticket açıldı: ${channel}`, ephemeral: true });
+  }
+
+  // Ticket kapatma
+  if (interaction.isButton() && interaction.customId === "close_ticket") {
+    const logChannel = interaction.guild.channels.cache.get(config.logChannel);
+    const attachment = await transcript(interaction.channel);
+
+    if (logChannel) {
+      logChannel.send({ content: `📁 Ticket kapatıldı: ${interaction.channel.name}`, files: [attachment] });
+    }
+
+    interaction.reply({ content: "Ticket kapatılıyor..." });
+    setTimeout(() => interaction.channel.delete(), 4000);
+  }
+};
